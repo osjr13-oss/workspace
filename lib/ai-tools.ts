@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { saveMemory, searchMemoryText } from "@/lib/content-memory";
 import { accountsText, findTransactionsText, money, spendingSummaryText } from "@/lib/finance";
+import { formatPastChatDigest, retrievePastChats } from "@/lib/past-chats";
 import { recurringPayments } from "@/lib/plaid";
 import { createCalendarEvent, draftGmail, listCalendarEvents, readGmail, searchGmail, type GoogleConnection } from "@/lib/google";
 import { searchChunksFullText } from "@/lib/retrieve-context";
@@ -279,28 +280,9 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
 async function searchPastChats(ctx: ToolContext, query: string): Promise<string> {
   const trimmed = removeEmDashes(query).trim().slice(0, 200);
   if (!trimmed) return "No search query was provided.";
-  let request = ctx.supabase
-    .from("chat_messages")
-    .select("thread_id, role, content, created_at, chat_threads!inner(title, temporary)")
-    .textSearch("content_tsv", trimmed, { type: "websearch", config: "english" })
-    .order("created_at", { ascending: false })
-    .limit(20);
-  if (ctx.threadId) request = request.neq("thread_id", ctx.threadId);
-  const { data, error } = await request;
-  if (error) return "Could not search earlier conversations right now.";
-  type Row = { thread_id: string; role: string; content: string; created_at: string; chat_threads: { title: string; temporary?: boolean | null } | null };
-  const seen = new Map<string, number>();
-  const lines: string[] = [];
-  for (const row of (data || []) as unknown as Row[]) {
-    if (row.chat_threads?.temporary) continue;
-    const count = seen.get(row.thread_id) || 0;
-    if (count >= 2 || (seen.size >= 5 && !count)) continue;
-    seen.set(row.thread_id, count + 1);
-    const date = new Date(row.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/New_York" });
-    const who = row.role === "user" ? "The user said" : "You said";
-    lines.push(`From "${removeEmDashes(row.chat_threads?.title || "a conversation")}" (${date}). ${who}: ${removeEmDashes(row.content).replace(/\s+/g, " ").slice(0, 600)}`);
-  }
-  return lines.length ? `Earlier conversations that mention "${trimmed}":\n${lines.join("\n")}` : `No earlier conversation mentions "${trimmed}".`;
+  const hits = await retrievePastChats(ctx.supabase, { query: trimmed, excludeThreadId: ctx.threadId, limit: 6 });
+  if (!hits.length) return `No earlier conversation mentions "${trimmed}".`;
+  return `Earlier conversations that mention "${trimmed}":\n${formatPastChatDigest(hits)}`;
 }
 
 async function searchWorkspace(ctx: ToolContext, query: string): Promise<string> {

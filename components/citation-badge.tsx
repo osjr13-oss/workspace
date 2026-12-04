@@ -18,6 +18,19 @@ export function CitationBadge({ citation }: { citation: Citation }) {
     );
   }
 
+  if (citation.kind === "chat") {
+    return (
+      <Link
+        href={`/chats?thread=${citation.threadId}`}
+        title={`From earlier chat: ${citation.title}`}
+        aria-label={`From earlier chat: ${citation.title}`}
+        className="citation-badge mx-0.5 inline-flex h-[17px] -translate-y-[2px] items-center justify-center rounded-[5px] border border-[var(--border-strong)] bg-[var(--surface-sunken)] px-1.5 align-baseline text-[10.5px] font-medium leading-none text-[var(--muted-strong)] no-underline transition-colors duration-[160ms] ease-out hover:border-[var(--accent)] hover:text-[var(--accent)]"
+      >
+        Earlier chat
+      </Link>
+    );
+  }
+
   if (citation.kind === "web") {
     return (
       <a

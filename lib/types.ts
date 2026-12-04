@@ -73,6 +73,15 @@ export type MemoryCitation = {
   content: string;
 };
 
+/** An earlier topic chat an answer relied on, cited as [C1]. */
+export type ChatCitation = {
+  kind: "chat";
+  marker: string;
+  threadId: string;
+  title: string;
+  content: string;
+};
+
 /** A connected account or workspace lookup a reply relied on (no visible marker). */
 export type ToolCitation = {
   kind: "tool";
@@ -80,7 +89,7 @@ export type ToolCitation = {
   label: string;
 };
 
-export type Citation = FileCitation | WebCitation | MemoryCitation | ToolCitation;
+export type Citation = FileCitation | WebCitation | MemoryCitation | ChatCitation | ToolCitation;
 
 export type ResearchMetadata = {
   groundingProvider?: "google";

@@ -10,6 +10,7 @@ import { configuredAiModel, streamAi, streamChatWithTools } from "@/lib/ai";
 import { geminiReady, type GeminiGrounding } from "@/lib/gemini";
 import { extractMemories, maybeBootstrapMemories, retrieveMemories } from "@/lib/content-memory";
 import { GroqHttpError, type GroqChatMessage } from "@/lib/groq";
+import { formatPastChatContext, formatPastChatDigest, retrievePastChats, type PastChatHit } from "@/lib/past-chats";
 import { searchChunksFullText, searchProjectChunks, type RetrievedChunk } from "@/lib/retrieve-context";
 import { serializeError } from "@/lib/serialize-error";
 import { ingestUserStyle, loadStyleProfile } from "@/lib/style-profile";
@@ -117,7 +118,7 @@ export async function POST(request: Request) {
     const source = editTarget || regenerateQuestion;
     if (!fileIds.length && source) {
       fileIds = (source.citations || []).flatMap((citation) =>
-        citation.kind !== "web" && citation.kind !== "tool" && citation.kind !== "memory" && citation.marker.startsWith("attachment-") ? [citation.fileId] : []
+        citation.kind !== "web" && citation.kind !== "tool" && citation.kind !== "memory" && citation.kind !== "chat" && citation.marker.startsWith("attachment-") ? [citation.fileId] : []
       );
     }
     const attachments = await loadAttachments(supabase, user.id, fileIds);
@@ -228,11 +229,16 @@ export async function POST(request: Request) {
           );
 
     const retrievalQuery = [...before.filter((row) => row.role === "user").slice(-1).map((row) => row.content.slice(0, 400)), userContent].join("\n");
-    const [context, styleProfile, memories, google, finance, connectedAccounts, personal] = await Promise.all([
+    // Temporary chats stay out of history learning and should not pull other topics in either.
+    const pastChatsPromise: Promise<PastChatHit[]> = temporary
+      ? Promise.resolve([])
+      : retrievePastChats(supabase, { query: userContent, excludeThreadId: finalThreadId });
+    const [context, styleProfile, memories, pastChats, google, finance, connectedAccounts, personal] = await Promise.all([
       loadProjectContext(supabase, projectId, retrievalQuery),
       // A regenerated or edited turn, or a temporary chat, is not new evidence of how the user writes.
       isNewMessage && !temporary ? ingestUserStyle(supabase, user.id, userContent) : loadStyleProfile(supabase, user.id),
       retrieveMemories(supabase, user.id, userContent),
+      pastChatsPromise,
       googlePromise,
       financePromise,
       accountsPromise,
@@ -240,6 +246,7 @@ export async function POST(request: Request) {
       saveQuestion
     ]);
 
+    const pastChatContext = formatPastChatContext(pastChats);
     const messages = [
       { role: "system" as const, content: SELRANO_PERSONA },
       { role: "system" as const, content: EVERYDAY_ANSWER_GUIDE },
@@ -275,8 +282,16 @@ export async function POST(request: Request) {
             {
               role: "system" as const,
               content:
-                "What you remember about the user, from earlier conversations and their Memory page. Use it when relevant; it is personal context, not project material. When part of your answer relies on one, put its label right after that sentence, like <claim> [M1].\n" +
+                "What you remember about the user, from earlier conversations and their Memory page. Standing and pinned facts stay with you across chats; the rest are the ones most relevant to this message. Use them when relevant; they are personal context, not project material. When part of your answer relies on one, put its label right after that sentence, like <claim> [M1].\n" +
                 memories.map((memory, index) => `[M${index + 1}] ${memory.content}`).join("\n")
+            }
+          ]
+        : []),
+      ...(pastChatContext
+        ? [
+            {
+              role: "system" as const,
+              content: pastChatContext
             }
           ]
         : []),
@@ -402,6 +417,16 @@ export async function POST(request: Request) {
         steps.push({ label: clip(removeEmDashes(label), 120), ...detail });
         send({ type: "status", label });
       };
+
+      // Quiet lookback across other topic chats (already fetched above). Show it
+      // in the activity trail so the owner can see why an answer knows them.
+      if (pastChats.length) {
+        toolSources.add("earlier chats");
+        step("Looking through earlier chats", {
+          tool: "search_past_chats",
+          digest: clip(formatPastChatDigest(pastChats), TRACE_DIGEST_MAX)
+        });
+      }
 
 
       // Models often write a short lead-in ("Let me look that up") before a tool
@@ -709,10 +734,20 @@ export async function POST(request: Request) {
         const memoryCitations: Citation[] = Array.from(new Set(Array.from(text.matchAll(/\[M(\d+)\]/g), (match) => Number(match[1]))))
           .filter((n) => Boolean(memories[n - 1]))
           .map((n) => ({ kind: "memory" as const, marker: `M${n}`, memoryId: memories[n - 1].id, content: memories[n - 1].content }));
+        const chatCitations: Citation[] = Array.from(new Set(Array.from(text.matchAll(/\[C(\d+)\]/g), (match) => Number(match[1]))))
+          .filter((n) => Boolean(pastChats[n - 1]))
+          .map((n) => ({
+            kind: "chat" as const,
+            marker: `C${n}`,
+            threadId: pastChats[n - 1].threadId,
+            title: pastChats[n - 1].title,
+            content: pastChats[n - 1].excerpt
+          }));
         return [
           ...inlineCitations,
           ...extraGrounded,
           ...memoryCitations,
+          ...chatCitations,
           ...Array.from(toolSources, (label, index) => ({ kind: "tool" as const, marker: `tool-${index + 1}`, label }))
         ];
       };
@@ -963,7 +998,7 @@ function withSourceNote(row: HistoryRow, fromEnd = Infinity): HistoryRow {
     ? (row.tool_trace?.steps || []).filter((step) => step.digest).map((step) => `${step.label}:\n${step.digest}`).join("\n\n")
     : "";
   if (lookups) row = { ...row, content: `${row.content}\n\n(Found while writing this answer, for reference:\n${lookups})` };
-  const content = row.content.replace(/ ?\[M?\d+(?:\s*,\s*\d+)*\]/g, "");
+  const content = row.content.replace(/ ?\[(?:[MC])?\d+(?:\s*,\s*\d+)*\]/g, "");
   const labels = Array.from(
     new Set(
       (row.citations || [])
@@ -972,7 +1007,7 @@ function withSourceNote(row: HistoryRow, fromEnd = Infinity): HistoryRow {
             ? [citation.title, citation.publisher].filter(Boolean).join(", ")
             : citation.kind === "tool"
               ? citation.label
-              : citation.kind === "memory"
+              : citation.kind === "memory" || citation.kind === "chat"
               ? ""
               : citation.marker.startsWith("attachment-")
                 ? ""

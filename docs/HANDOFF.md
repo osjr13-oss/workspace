@@ -1,6 +1,14 @@
 # Selrano production handoff
 
-Last updated: **November 21, 2026 (end of session; read the next section first)**
+Last updated: **December 4, 2026 (know-me across chats)**
+
+## Open problems and state (December 4)
+
+**Shipped December 4 (always know you + quiet cross-chat recall):**
+1. **Standing identity pack (`lib/content-memory.ts`):** Pinned memories stay in every turn, and high-importance standing facts (importance ≥ 0.85, e.g. explicit "remember this" saves) stay with the model even when the current question is unrelated. Memory learning cues are slightly broader so more durable facts get saved after replies.
+2. **Quiet lookback across topic chats (`lib/past-chats.ts`, `app/api/ai/chat/route.ts`):** Before each non-temporary reply, related excerpts from other conversations are searched and injected as `[C#]` context. The activity trail shows "Looking through earlier chats" when anything matched. Temporary chats stay isolated. Tool-based `search_past_chats` reuses the same helper.
+3. **Presence + trust in the persona (`lib/chat-guidance.ts`):** Selrano is framed as one ongoing relationship across topic chats; it should use real personal context naturally and admit when it does not know personal facts instead of inventing them. Cited earlier chats show as "Earlier chat" badges and Sources panel rows (`kind: "chat"`).
+4. **Tests:** `e2e/past-chats.spec.ts` covers related lookback and unrelated isolation.
 
 ## Open problems and state (November 24)
 

@@ -61,9 +61,11 @@ function VersionSwitch({ versions, busy, noun }: { versions: MessageVersions; bu
   );
 }
 
-/** Memory markers become badges when the reply saved them, and are hidden otherwise (for example while streaming). */
-function withMemoryLinks(content: string, markers: Set<string>) {
-  return content.replace(/\s?\[M(\d+)\]/g, (match, n: string) => (markers.has(`M${n}`) ? ` [M${n}](citation:M${n})` : ""));
+/** Memory and earlier-chat markers become badges when the reply saved them, and are hidden otherwise (for example while streaming). */
+function withPersonalLinks(content: string, markers: Set<string>) {
+  return content
+    .replace(/\s?\[M(\d+)\]/g, (_match, n: string) => (markers.has(`M${n}`) ? ` [M${n}](citation:M${n})` : ""))
+    .replace(/\s?\[C(\d+)\]/g, (_match, n: string) => (markers.has(`C${n}`) ? ` [C${n}](citation:C${n})` : ""));
 }
 
 function withCitationLinks(content: string) {
@@ -112,7 +114,9 @@ export function ChatMessageBubble({ message, busy, onEdit, onRegenerate, version
   const copiedTimerRef = useRef<number | null>(null);
   const citations = message.citations || [];
   const attachments = citations.filter(isAttachment);
-  const memoryMarkers = new Set(citations.filter((item) => item.kind === "memory").map((item) => item.marker));
+  const personalMarkers = new Set(
+    citations.filter((item) => item.kind === "memory" || item.kind === "chat").map((item) => item.marker)
+  );
   const limitations = (message.research?.limitations || []).filter((text) => !content.includes(text));
 
   useEffect(() => {
@@ -301,7 +305,7 @@ export function ChatMessageBubble({ message, busy, onEdit, onRegenerate, version
       ) : (
         <div className="answer-prose">
           <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} urlTransform={urlTransform} components={components}>
-            {withMath(withMemoryLinks(citations.length ? withCitationLinks(displayed) : displayed, memoryMarkers))}
+            {withMath(withPersonalLinks(citations.length ? withCitationLinks(displayed) : displayed, personalMarkers))}
           </ReactMarkdown>
         </div>
       )}

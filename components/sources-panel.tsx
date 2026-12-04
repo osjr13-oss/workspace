@@ -56,6 +56,18 @@ function SourceRow({ citation }: { citation: Citation }) {
       </Link>
     );
   }
+  if (citation.kind === "chat") {
+    return (
+      <Link href={`/chats?thread=${citation.threadId}`} className="sources-link">
+        <span className="sources-number">{citation.marker}</span>
+        <span className="min-w-0">
+          <span className="sources-title">{removeEmDashes(citation.title)}</span>
+          <span className="sources-meta">From an earlier chat</span>
+          {citation.content ? <span className="sources-snippet">{removeEmDashes(citation.content).slice(0, 220)}</span> : null}
+        </span>
+      </Link>
+    );
+  }
   if (citation.kind === "tool") {
     return (
       <div className="sources-link">

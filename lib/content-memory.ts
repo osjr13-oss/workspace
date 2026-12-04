@@ -31,7 +31,10 @@ type MatchRow = { id: string; similarity: number };
 const MAX_MEMORY_CHARS = 400;
 const SEMANTIC_THRESHOLD = 0.3;
 const DUPLICATE_SIMILARITY = 0.9;
-const MAX_PINNED_IN_CONTEXT = 4;
+const MAX_PINNED_IN_CONTEXT = 8;
+/** High-importance standing facts kept in mind even when the question is not about them. */
+const MAX_STANDING_IN_CONTEXT = 3;
+const STANDING_IMPORTANCE = 0.85;
 
 function tokenize(value: string) {
   return new Set(
@@ -55,8 +58,8 @@ function overlap(query: string, content: string) {
 }
 
 const PERSONAL_CUE =
-  /\b(?:i am|i['’]m|i have|i['’]ve|i['’]ll|i will|i like|i love|i hate|i prefer|i want|i need|i study|i work|i live|i moved|my|we are|we['’]re|our)\b/i;
-const CORRECTION_CUE = /\b(?:remember|forget|no longer|not anymore|anymore|actually|instead|changed|stopped|started)\b/i;
+  /\b(?:i am|i['’]m|i have|i['’]ve|i['’]ll|i will|i like|i love|i hate|i prefer|i want|i need|i study|i work|i live|i moved|i renamed|my|we are|we['’]re|our|called|named)\b/i;
+const CORRECTION_CUE = /\b(?:remember|forget|no longer|not anymore|anymore|actually|instead|changed|stopped|started|from now on|going forward)\b/i;
 
 export function isRecallQuery(query: string) {
   return /\b(?:what do you know|what do you remember|do you remember|remember about me|know about me|what have i told you|my preferences|my goals|who am i|tell me about myself)\b/i.test(
@@ -143,7 +146,7 @@ function touch(supabase: SupabaseClient, rows: MemoryRow[]) {
     );
 }
 
-/** Memories to put in front of the model for this message: pinned ones plus the most relevant. */
+/** Memories to put in front of the model for this message: pinned and standing facts, plus the most relevant. */
 export async function retrieveMemories(supabase: SupabaseClient, userId: string, query: string, limit = 6): Promise<MemoryHit[]> {
   try {
     const rows = await loadMemoryRows(supabase, userId);
@@ -151,13 +154,26 @@ export async function retrieveMemories(supabase: SupabaseClient, userId: string,
 
     const pinned = rows.filter((row) => row.pinned).slice(0, MAX_PINNED_IN_CONTEXT);
     const pinnedIds = new Set(pinned.map((row) => row.id));
-    const rest = rows.filter((row) => !pinnedIds.has(row.id));
+    const standing = rows
+      .filter((row) => !pinnedIds.has(row.id) && Number(row.importance || 0) >= STANDING_IMPORTANCE)
+      .slice(0, MAX_STANDING_IN_CONTEXT);
+    const standingIds = new Set(standing.map((row) => row.id));
+    const rest = rows.filter((row) => !pinnedIds.has(row.id) && !standingIds.has(row.id));
+    const always = [...pinned, ...standing];
     const chosen = isRecallQuery(query)
-      ? [...pinned, ...rest.slice(0, Math.max(limit, 12))]
-      : [...pinned, ...(await rankMemories(supabase, rest, query, limit))];
+      ? [...always, ...rest.slice(0, Math.max(limit, 12))]
+      : [...always, ...(await rankMemories(supabase, rest, query, limit))];
 
-    touch(supabase, chosen);
-    return chosen.map((row) => ({ id: row.id, content: removeEmDashes(row.content) }));
+    // Keep order stable and drop duplicates if standing overlapped a ranked hit.
+    const seen = new Set<string>();
+    const unique = chosen.filter((row) => {
+      if (seen.has(row.id)) return false;
+      seen.add(row.id);
+      return true;
+    });
+
+    touch(supabase, unique);
+    return unique.map((row) => ({ id: row.id, content: removeEmDashes(row.content) }));
   } catch (error) {
     console.error("[memory] retrieval failed", error);
     return [];

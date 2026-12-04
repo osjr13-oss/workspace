@@ -115,9 +115,19 @@ function matches(row, key, expr) {
     }
     default:
       // Full-text search (fts, plfts, wfts): every word must appear in the text column.
+      // Simple `OR` groups are supported (used by quiet past-chat lookback).
       if (/^(wfts|plfts|phfts|fts)/.test(op)) {
         const text = String(row[key.replace(/_tsv$/, "")] ?? "").toLowerCase();
-        return operand.toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word.replace(/[^a-z0-9]/g, "")));
+        const groups = operand
+          .toLowerCase()
+          .split(/\s+or\s+/i)
+          .map((part) => part.trim())
+          .filter(Boolean);
+        const wordsIn = (part) => part.split(/\s+/).filter((word) => word && word !== "or").map((word) => word.replace(/[^a-z0-9]/g, ""));
+        if (groups.length > 1) {
+          return groups.some((group) => wordsIn(group).every((word) => word && text.includes(word)));
+        }
+        return wordsIn(operand.toLowerCase()).every((word) => word && text.includes(word));
       }
       return true;
   }
