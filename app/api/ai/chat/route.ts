@@ -7,7 +7,7 @@ import { hasPlaidItems, syncAllIfStale } from "@/lib/plaid";
 import { getGoogleConnection } from "@/lib/google";
 import { ownerNow } from "@/lib/time";
 import { configuredAiModel, streamAi, streamChatWithTools } from "@/lib/ai";
-import { geminiReady, type GeminiGrounding } from "@/lib/gemini";
+import { geminiReady, geminiSupportsToolCombination, type GeminiGrounding } from "@/lib/gemini";
 import { extractMemories, maybeBootstrapMemories, retrieveMemories } from "@/lib/content-memory";
 import { GroqHttpError, type GroqChatMessage } from "@/lib/groq";
 import { formatPastChatContext, formatPastChatDigest, retrievePastChats, type PastChatHit } from "@/lib/past-chats";
@@ -325,11 +325,17 @@ export async function POST(request: Request) {
 
     const webCitations: Record<string, Citation> = {};
     const tools = [...toolDefinitions, ...(google ? googleToolDefinitions : []), ...(finance ? financeToolDefinitions : [])];
-    // Gemini generateContent cannot mix built-in web tools (googleSearch + urlContext)
-    // with custom functionDeclarations in one call. Use personal tools only when the
-    // user is asking about their own accounts, notes, memory, or project files;
-    // otherwise give Gemini native Google Search and live webpage reading.
-    const useGeminiWebTools = nativeWebSearch && !needsPersonalTools(userContent, { hasGoogle: Boolean(google), hasFinance: Boolean(finance), hasProject: Boolean(projectId) });
+    // Gemini 3/4 can combine Google Search with custom tools. Older models still
+    // cannot, so they keep the old either/or rule. Personal tools stay available
+    // whenever the question is about the owner's own accounts or materials.
+    const wantsPersonalTools = needsPersonalTools(userContent, {
+      hasGoogle: Boolean(google),
+      hasFinance: Boolean(finance),
+      hasProject: Boolean(projectId)
+    });
+    const canCombineWebAndTools = nativeWebSearch && geminiSupportsToolCombination();
+    const useGeminiWebTools = nativeWebSearch && (canCombineWebAndTools || !wantsPersonalTools);
+    const activeTools = canCombineWebAndTools || wantsPersonalTools || !nativeWebSearch ? tools : [];
     const toolCtx: ToolContext = {
       supabase,
       google,
@@ -511,7 +517,7 @@ export async function POST(request: Request) {
           onUrlRead,
           provider: latest?.provider ?? first?.provider,
           assistantContent: latest?.assistantContent ?? first?.assistantContent,
-          tools: latest?.toolCalls.length || first?.toolCalls.length ? tools : undefined,
+          tools: latest?.toolCalls.length || first?.toolCalls.length ? activeTools : undefined,
           onToken: (token) => push(removeEmDashes(token))
         });
         answerProvider = result.provider;
@@ -605,7 +611,7 @@ export async function POST(request: Request) {
           if (result.action && !researchSignal.aborted) await runResearchAction(result.action);
         } else if (nativeWebSearch || route || routeFailed) {
           try {
-            first = await streamChatWithTools(toolMessages, useGeminiWebTools ? [] : tools, {
+            first = await streamChatWithTools(toolMessages, activeTools, {
               signal: stopSignal,
               temperature: 0.6,
               cacheKey: user!.id,
@@ -632,6 +638,76 @@ export async function POST(request: Request) {
             holding = false;
             console.error("[chat] tool-enabled stream failed, retrying without tools", serializeError(error));
           }
+
+          // If Gemini was supposed to search the web but fell back to a model
+          // without Google Search before anything was shown, recover with Exa.
+          const needsWebBackup =
+            useGeminiWebTools &&
+            first &&
+            first.provider !== "gemini" &&
+            !first.grounding &&
+            !answer.trim() &&
+            (researchRequired(userContent) || /\b(?:news|price|prices|latest|today|current|who won|score|weather|stock)\b/i.test(userContent));
+          if (needsWebBackup && !stopSignal.aborted) {
+            held = "";
+            holding = true;
+            firstTokenAt = 0;
+            try {
+              const backup = await assessResearch(messages, AbortSignal.any([researchSignal, AbortSignal.timeout(8_000)]), {
+                connectedAccounts,
+                hasAttachments
+              });
+              if (backup.data.decision === "search") {
+                first = null;
+                answerProvider = undefined;
+                answerModel = undefined;
+                const result = backup.data.consequential
+                  ? null
+                  : await runQuickResearch({
+                      assessment: backup.data,
+                      history: messages,
+                      signal: researchSignal,
+                      offset: Object.keys(context.citations).length,
+                      progress: (label) => step(label),
+                      onSources: (found) => {
+                        research = found;
+                        for (const source of found.sources) webCitations[source.marker] = source;
+                        send({ type: "research", research: found });
+                      },
+                      onToken: (token) => push(removeEmDashes(token))
+                    });
+                if (result) {
+                  research = result.research;
+                  if (!result.streamed) {
+                    send({ type: "research", research });
+                    push(result.text);
+                  } else {
+                    answerProvider = result.model.provider;
+                    answerModel = result.model.model;
+                    fallbackReason = result.model.fallbackReason || fallbackReason || "gemini_web_fallback_exa";
+                  }
+                } else if (backup.data.consequential) {
+                  const checked = await runResearch({
+                    assessment: backup.data,
+                    history: messages,
+                    signal: researchSignal,
+                    offset: Object.keys(context.citations).length,
+                    progress: (label) => step(label)
+                  });
+                  research = checked.research;
+                  for (const source of research.sources) webCitations[source.marker] = source;
+                  answerProvider = checked.model?.provider;
+                  answerModel = checked.model?.model;
+                  fallbackReason = checked.model?.fallbackReason || fallbackReason || "gemini_web_fallback_exa";
+                  send({ type: "research", research });
+                  for (const chunk of checked.text.match(/[\s\S]{1,96}/g) || []) push(chunk);
+                }
+              }
+            } catch (error) {
+              console.warn("[chat] web search backup failed", serializeError(error));
+            }
+          }
+
           if (holding) release();
 
           if (first && first.toolCalls.length) {
@@ -668,12 +744,14 @@ export async function POST(request: Request) {
               held = "";
               firstTokenAt = 0;
               try {
-                round = await streamChatWithTools(toolMessages, tools, {
+                round = await streamChatWithTools(toolMessages, activeTools, {
                   signal: stopSignal,
                   temperature: 0.6,
                   cacheKey: user!.id,
                   images: attachments.images,
-                  webSearch: false,
+                  // Keep Google Search available on later rounds when Gemini can
+                  // combine it with custom tools; otherwise this round is tools-only.
+                  webSearch: useGeminiWebTools && canCombineWebAndTools,
                   depth,
                   onSearchQuery,
                   onUrlRead,
@@ -894,9 +972,8 @@ export async function POST(request: Request) {
 
 /**
  * Decides whether this turn needs Selrano's custom workspace/account tools
- * (Gmail, Calendar, Plaid money, Notes, Memory, Past Chats) instead of
- * Gemini's built-in Google Search + URL Context (which generateContent cannot
- * combine with custom functionDeclarations in the same request).
+ * (Gmail, Calendar, Plaid money, Notes, Memory, Past Chats). On Gemini 3/4 those
+ * can run alongside Google Search; on older models they still replace it.
  */
 function needsPersonalTools(
   text: string,

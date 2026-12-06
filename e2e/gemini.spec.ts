@@ -113,7 +113,7 @@ test.describe("Gemini", () => {
     expect(chunkVector).toHaveLength(1536);
   });
 
-  test("enables built-in Google Search and URL context without mixing function declarations", async () => {
+  test("combines Google Search with custom tools on Gemini 4", async () => {
     const result = await streamChatWithTools(
       [{ role: "user", content: "What is the current price of the PS5?" }],
       [tool],
@@ -123,10 +123,32 @@ test.describe("Gemini", () => {
     const [request] = (await gemini()).requests;
     expect(request.body.tools).toEqual([
       { googleSearch: {} },
-      { urlContext: {} }
+      { urlContext: {} },
+      {
+        functionDeclarations: [
+          { name: "search_workspace", description: "Search notes.", parameters: tool.function.parameters }
+        ]
+      }
     ]);
-    expect(request.body.toolConfig).toBeUndefined();
+    expect(request.body.toolConfig).toEqual({
+      includeServerSideToolInvocations: true,
+      functionCallingConfig: { mode: "VALIDATED" }
+    });
     expect(request.body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "medium" });
+  });
+
+  test("keeps Google Search and custom tools mutually exclusive on older Gemini models", async () => {
+    process.env.GEMINI_MODEL = "gemini-2.0-flash";
+    const result = await streamChatWithTools(
+      [{ role: "user", content: "What is the current price of the PS5?" }],
+      [tool],
+      { webSearch: true, onToken: () => {} }
+    );
+    expect(result.provider).toBe("gemini");
+    const [request] = (await gemini()).requests;
+    expect(request.path).toContain("gemini-2.0-flash");
+    expect(request.body.tools).toEqual([{ googleSearch: {} }, { urlContext: {} }]);
+    expect(request.body.toolConfig).toBeUndefined();
   });
 
   test("deep mode switches to Gemini 4 Argon with high thinking", async () => {

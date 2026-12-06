@@ -59,7 +59,7 @@ After pushing `main`, confirm the matching Cloudflare release (Workers Builds de
 - `lib/access.ts` and `middleware.ts` — the private allowlist and the list of open pages.
 - `app/(legal)` — the open legal pages (reading layout).
 - `lib/upload-file.ts` — the browser side of file uploads (signed resumable upload, then server extraction), used by Files and chat attachments.
-- `lib/ai.ts`, `lib/gemini.ts` and `lib/openai.ts` — Gemini-first chat streaming (generateContent over server-sent events; thought signatures replayed on tool rounds), OpenAI if only its key is set, Groq fallback; Groq completion and structured output for other AI work. `e2e/gemini.spec.ts` tests the Gemini client against the fake server.
+- `lib/ai.ts`, `lib/gemini.ts` and `lib/openai.ts` — Gemini-first chat streaming (generateContent over server-sent events; thought signatures replayed on tool rounds; Gemini 3/4 combine Google Search with custom tools via `includeServerSideToolInvocations`), OpenAI if only its key is set, Groq fallback; Groq completion and structured output for other AI work. `e2e/gemini.spec.ts` tests the Gemini client against the fake server.
 - `lib/groq.ts` — Groq Chat Completions: SSE parsing, tool-call transport, recovery from malformed tool-call output, the model list (main, fallback, background) with a guard for shut-down models, and rate-limit handling (next model at once, short waits honored).
 - `lib/ocr.ts` — reads text in uploaded images with a Groq vision model. Scanned PDFs are not supported.
 - `lib/stream-markdown.ts` — tidies half-streamed Markdown so replies never flash raw symbols.

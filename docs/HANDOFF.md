@@ -1,6 +1,14 @@
 # Selrano production handoff
 
-Last updated: **December 4, 2026 (know-me across chats)**
+Last updated: **December 5, 2026 (reliable web search)**
+
+## Open problems and state (December 5)
+
+**Shipped December 5 (web search reliability):**
+1. **Gemini 3/4 tool combination (`lib/gemini.ts`, `app/api/ai/chat/route.ts`):** Google Search + URL context now run in the same request as Gmail/Calendar/money/notes tools on Gemini 3/4 (`includeServerSideToolInvocations`, `VALIDATED` mode). Older Gemini models keep the old either/or rule. This fixes the common case where a personal/project question silently lost live web search.
+2. **Exa hardening (`lib/web-search.ts`):** search/contents retries once on 429/5xx or network blips, asks for more candidates, and keeps the best five. Timeout budget is 12s per attempt.
+3. **Fallback when Gemini cannot search (`app/api/ai/chat/route.ts`):** if Gemini was supposed to search but fell back to another model before any answer was shown, Selrano recovers with the Exa research path for explicit/current web questions instead of answering ungrounded.
+4. **Tests:** `e2e/gemini.spec.ts` covers combined tools on Gemini 4 and mutual exclusion on Gemini 2.
 
 ## Open problems and state (December 4)
 

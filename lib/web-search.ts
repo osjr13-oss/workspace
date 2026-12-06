@@ -28,13 +28,33 @@ export function publicSearchQuery(query: string): string | null {
 async function exa(path: "search" | "contents", body: Record<string, unknown>, signal?: AbortSignal) {
   const key = process.env.EXA_API_KEY?.trim();
   if (!key) return null;
-  const response = await fetch(`${process.env.EXA_BASE_URL?.trim() || "https://api.exa.ai"}/${path}`, {
-    method: "POST", headers: { "Content-Type": "application/json", "x-api-key": key },
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
-    body: JSON.stringify(body)
-  });
-  if (!response.ok) return null; // Response bodies can contain private queries or credentials.
-  return response.json();
+  const attempt = async () => {
+    const response = await fetch(`${process.env.EXA_BASE_URL?.trim() || "https://api.exa.ai"}/${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": key },
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000),
+      body: JSON.stringify(body)
+    });
+    if (!response.ok) {
+      // Response bodies can contain private queries or credentials. Retry once on
+      // temporary provider failures; treat other failures as unavailable.
+      if (response.status >= 500 || response.status === 429) throw new Error(`exa_${response.status}`);
+      return null;
+    }
+    return response.json();
+  };
+  try {
+    return await attempt();
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return await attempt();
+    } catch {
+      if (signal?.aborted) throw error;
+      return null;
+    }
+  }
 }
 
 /** How recent results must be. "news" searches Exa's news category instead of the general web. */
@@ -86,7 +106,7 @@ export async function webSearch(query: string, signal?: AbortSignal, freshness: 
     const payload = await exa("search", {
       query: safe,
       type: "auto",
-      numResults: 5,
+      numResults: 8,
       contents: { highlights: { maxCharacters: 1500 } },
       ...(freshness.topic === "news" ? { category: "news" } : {}),
       ...(days ? { startPublishedDate: new Date(Date.now() - days * 86_400_000).toISOString() } : {})
@@ -95,7 +115,7 @@ export async function webSearch(query: string, signal?: AbortSignal, freshness: 
     if (!Array.isArray(payload.results)) return { outcome: "unavailable", sources: [] };
     const sources: SearchSource[] = [];
     let dropped = 0;
-    for (const result of payload.results.slice(0, 5)) {
+    for (const result of payload.results.slice(0, 8)) {
       const url = typeof result?.url === "string" ? publicSourceUrl(result.url) : null;
       if (!url || typeof result.title !== "string" || sources.some((s) => s.url === url)) continue;
       const passages = Array.isArray(result.highlights) ? result.highlights.filter((v: unknown) => typeof v === "string") : [];
@@ -108,6 +128,7 @@ export async function webSearch(query: string, signal?: AbortSignal, freshness: 
       sources.push({ title, url, snippet, evidence: snippet,
         evidenceKind: "search_excerpt", publisher, retrievedAt: new Date().toISOString(),
         publishedAt });
+      if (sources.length >= 5) break;
     }
     return { outcome: sources.length ? "ok" : "no_results", sources, dropped };
   } catch (error) {

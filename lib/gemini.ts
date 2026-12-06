@@ -42,6 +42,14 @@ export function geminiModel(depth: GeminiDepth = "fast") {
   return process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen";
 }
 
+/**
+ * Gemini 3 and 4 can combine built-in Google Search / URL context with custom
+ * function tools in one request. Older models cannot; those stay mutually exclusive.
+ */
+export function geminiSupportsToolCombination(model = geminiModel()) {
+  return /^gemini-[34]\b/i.test(model.trim());
+}
+
 export function geminiBaseUrl() {
   return (process.env.GEMINI_BASE_URL?.trim() || "https://generativelanguage.googleapis.com/v1beta").replace(/\/$/, "");
 }
@@ -204,20 +212,29 @@ export async function streamGemini(
   try {
     const { systemInstruction, contents } = await toGeminiContents(messages, options.assistantContent, options.images);
     const geminiTools: Array<Record<string, unknown>> = [];
-    // Gemini generateContent does not allow mixing built-in web tools
-    // (googleSearch/urlContext) with custom functionDeclarations in the same call.
+    const functionDeclarations = tools.map(({ function: tool }) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters
+    }));
+    // Gemini 3/4 can combine Google Search + URL context with custom tools when
+    // includeServerSideToolInvocations is on. Older models still cannot mix them.
+    const combineWebAndFunctions = Boolean(options.webSearch && functionDeclarations.length && geminiSupportsToolCombination(chosenModel));
     if (options.webSearch) {
       geminiTools.push({ googleSearch: {} });
       geminiTools.push({ urlContext: {} });
-    } else if (tools.length) {
-      geminiTools.push({
-        functionDeclarations: tools.map(({ function: tool }) => ({
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.parameters
-        }))
-      });
+      if (combineWebAndFunctions) geminiTools.push({ functionDeclarations });
+    } else if (functionDeclarations.length) {
+      geminiTools.push({ functionDeclarations });
     }
+    const toolConfig = combineWebAndFunctions
+      ? {
+          includeServerSideToolInvocations: true,
+          functionCallingConfig: { mode: options.allowTools === false ? "NONE" : "VALIDATED" }
+        }
+      : !options.webSearch && functionDeclarations.length
+        ? { functionCallingConfig: { mode: options.allowTools === false ? "NONE" : "AUTO" } }
+        : undefined;
     const response = await fetch(`${geminiBaseUrl()}/models/${encodeURIComponent(chosenModel)}:streamGenerateContent?alt=sse`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": requireEnv("GEMINI_API_KEY") },
@@ -226,9 +243,7 @@ export async function streamGemini(
         ...(systemInstruction ? { systemInstruction } : {}),
         contents,
         ...(geminiTools.length ? { tools: geminiTools } : {}),
-        ...(!options.webSearch && tools.length
-          ? { toolConfig: { functionCallingConfig: { mode: options.allowTools === false ? "NONE" : "AUTO" } } }
-          : {}),
+        ...(toolConfig ? { toolConfig } : {}),
         // Thinking counts toward the output limit, so leave generous room for both.
         generationConfig: {
           maxOutputTokens: depth === "deep" ? 16_384 : Math.max(options.maxTokens ?? 4096, 4096) + 4096,

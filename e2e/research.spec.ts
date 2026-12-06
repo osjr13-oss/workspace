@@ -227,7 +227,7 @@ test.describe("research evidence contract", () => {
     expect(result.research.sources[0]).toMatchObject({ marker: "1", publisher: "agency.gov", publishedAt: "2026-10-01" });
     const web = await requests();
     expect(web.map((r: any) => r.path)).toEqual(["/exa/search"]);
-    expect(web[0].body).toMatchObject({ query: assessment.query, type: "auto", numResults: 5, contents: { highlights: { maxCharacters: 1500 } } });
+    expect(web[0].body).toMatchObject({ query: assessment.query, type: "auto", numResults: 8, contents: { highlights: { maxCharacters: 1500 } } });
     expect(await requests("research")).toEqual([]);
     const answer = (await groqRequests()).at(-1);
     expect(answer?.systemText).toContain("[1] Agency program");
