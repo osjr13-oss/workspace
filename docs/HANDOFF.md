@@ -14,7 +14,12 @@ Last updated December 11, 2026 (late evening) after Claude verified the Today wo
 - **Fixed after review:** the app logo PNG had an opaque white square (visible on the sky and the sign-in screen); `Mark.imageset` now uses `public/logo.svg` as a vector. Night stars were drawn over the greeting and summary text; they now sit right of the date line, and the summary line wraps before the sun or moon. The briefing sheet's Agenda section showed a bare heading when empty; it now says nothing else is planned (or that the calendar is unavailable).
 - **Found in review, not changed (decide before or after release):** the briefing card's headline is the top inbox subject even when nothing scored as important; the "Review priority mail" activity is added whenever any message has Gmail's Important label, which is most days; the briefing and Adjust plan sheets use stock iOS list styling instead of the paper and serif design; more than 100 calendar events in 48 hours makes the calendar "error", shown as "I need your calendar to suggest times"; `calendarItems` treats `max === 100` as the planning request (fragile coupling). The app lock asks for the passcode on every fresh install.
 
-## Resume here | iPhone Today is local and unreleased
+## Released December 11 (`fa3884a`)
+
+- GitHub Actions passed (verify and e2e), and Workers Builds deployed the matching version at 03:14 UTC December 12 (10:14 PM Eastern). Signed-out `GET /api/today?briefing=1` on www.selrano.com returns 401. The owner confirmed email highlights appear on Today after refreshing.
+- **On the owner's iPhone:** a Release build was installed with `xcrun devicectl device install app` on the owner's iPhone 18 Pro Max (built with `-destination 'generic/platform=iOS' -allowProvisioningUpdates`; a device-specific destination timed out while Xcode connected). The owner trusted the developer profile in Settings > General > VPN & Device Management, and the app opens. It is signed with a free Apple ID, so the profile expires after 7 days: reinstall with the same two commands when it stops opening. Apple's paid developer program ($99 a year) would remove the weekly reinstall.
+
+## Before the release | iPhone Today was local
 
 **Use the existing working copy on the owner's Mac.** The changes are uncommitted on `main` at `cb1c176`. A fresh clone of that commit will miss the Today work. Start with `git status --short --branch` and `git diff`. Preserve the working tree, including the pre-existing edits in `.claude/launch.json` and `next-env.d.ts`. Keep those two files out of the Today release. Nothing has been pushed or deployed, and nothing was installed on a physical iPhone.
 
