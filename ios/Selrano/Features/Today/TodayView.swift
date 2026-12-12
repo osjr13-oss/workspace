@@ -1,37 +1,45 @@
 import SwiftUI
+import UserNotifications
 
 struct TodayView: View {
     @Environment(Session.self) private var session
     @Environment(Router.self) private var router
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
     @State private var today: TodayData?
     @State private var todayFailed = false
     @State private var threads: [ChatThread]?
     @State private var notes: [Note]?
-    @State private var question = ""
-    @State private var appeared = false
-    @FocusState private var asking: Bool
+    @State private var now = Date()
+    @State private var choices = DayChoices()
+    @State private var briefing = false
+    @State private var editing = false
+    @State private var activity = ""
+    @State private var duration = 30
+    @State private var reminder = false
+    @State private var reminderIssue = false
+    @State private var requestID = UUID()
+
+    private var blocks: [DailyAgenda.Block] {
+        today.map { DailyAgenda.plan($0, choices: choices, now: now) } ?? []
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    header
-                    askBox
-                    StarterGrid { prompt in router.startChat(with: prompt) }
-                        .padding(.bottom, 6)
-                    Group {
-                        calendarCard
-                        chatsCard
+                VStack(spacing: 18) {
+                    hero
+                    VStack(alignment: .leading, spacing: 22) {
+                        summary
+                        agenda
                         moneyCard
-                        notesCard
                         memoriesCard
+                        notesCard
+                        chatsCard
                     }
-                    .opacity(appeared ? 1 : 0)
-                    .offset(y: appeared ? 0 : 14)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 28)
             }
             .background(Theme.paper.ignoresSafeArea())
             .refreshable { await load() }
@@ -39,139 +47,279 @@ struct TodayView: View {
             .navigationDestination(for: Note.self) { NoteEditorView(note: $0) {} }
             .task {
                 await load()
-                withAnimation(.spring(duration: 0.6).delay(0.05)) { appeared = true }
-            }
-        }
-    }
-
-    // MARK: Header and ask box
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(Date().formatted(.dateTime.weekday(.wide).month(.wide).day()))
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Theme.muted)
-            Text(Format.greeting(name: session.firstName))
-                .font(Theme.display(36))
-                .foregroundStyle(Theme.ink)
-                .minimumScaleFactor(0.7)
-                .lineLimit(2)
-        }
-        .padding(.top, 18)
-    }
-
-    private var askBox: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("Ask Selrano anything", text: $question, axis: .vertical)
-                .font(.system(size: 16))
-                .lineLimit(1...5)
-                .focused($asking)
-                .submitLabel(.send)
-                .onSubmit(ask)
-                .padding(.vertical, 14)
-                .padding(.leading, 16)
-            Button(action: ask) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(Color(hex: 0xFDFBF7))
-                    .frame(width: 36, height: 36)
-                    .background(question.trimmingCharacters(in: .whitespaces).isEmpty ? Theme.borderStrong : Theme.accent, in: Circle())
-            }
-            .accessibilityLabel("Send message")
-            .padding(.trailing, 8)
-            .padding(.bottom, 8)
-        }
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(asking ? Theme.accent.opacity(0.4) : Theme.borderStrong, lineWidth: 1))
-        .shadow(color: Theme.accent.opacity(0.08), radius: 16, y: 6)
-    }
-
-    private func ask() {
-        let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        question = ""
-        asking = false
-        router.startChat(with: text)
-    }
-
-    // MARK: Cards
-
-    @ViewBuilder
-    private var calendarCard: some View {
-        if today?.calendar.status != "unavailable" {
-            Card {
-                VStack(alignment: .leading, spacing: 12) {
-                    CardHeader(title: "Coming up", systemImage: "calendar")
-                    if let section = today?.calendar {
-                        switch section.status {
-                        case "ready":
-                            let events = (section.data?.events ?? []).filter { ["Today", "Tomorrow"].contains(dayLabel($0)) }
-                            if events.isEmpty {
-                                Text("Nothing on your calendar today or tomorrow.")
-                                    .font(.system(size: 14)).foregroundStyle(Theme.inkSoft)
-                            } else {
-                                ForEach(Array(Dictionary(grouping: events, by: dayLabel).sorted { $0.key > $1.key }), id: \.key) { day, items in
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        Text(day).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.muted)
-                                        ForEach(items) { event in eventRow(event) }
-                                    }
-                                }
-                            }
-                        case "not_connected":
-                            EmptyNote(text: "Connect Google to see what is coming up here and ask about your calendar and email in chat.", actionTitle: "Connect on selrano.com") {
-                                openURL(AppConfig.baseURL.appending(path: "/settings"))
-                            }
-                        default:
-                            couldNotLoad
-                        }
-                    } else if todayFailed {
-                        couldNotLoad
-                    } else {
-                        SkeletonLines(count: 2)
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(60)) } catch { break }
+                    guard phase == .active else { continue }
+                    if DailyAgenda.stamp(now) != DailyAgenda.stamp(Date()) ||
+                        DailyAgenda.clock.component(.hour, from: now) != DailyAgenda.clock.component(.hour, from: Date()) {
+                        await load()
                     }
                 }
             }
+            .onChange(of: phase) { _, value in
+                if value == .active && Date().timeIntervalSince(now) > 60 { Task { await load() } }
+            }
+            .sheet(isPresented: $briefing) { briefingSheet }
+            .sheet(isPresented: $editing) { planSheet }
         }
     }
 
-    private func eventRow(_ event: CalendarEvent) -> some View {
-        let start = Format.date(event.start) ?? .distantFuture
-        let end = Format.date(event.end)
-        let now = Date()
-        let happening = !event.allDay && start <= now && (end.map { $0 > now } ?? false)
-        return HStack(alignment: .top, spacing: 12) {
-            Text(event.allDay ? "All day" : happening ? "Now" : Format.time(event.start))
-                .font(.system(size: 14, weight: happening ? .semibold : .regular))
-                .monospacedDigit()
-                .foregroundStyle(happening ? Theme.accent : Theme.inkSoft)
-                .frame(width: 72, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(event.title).font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.ink)
-                if let location = event.location {
-                    Text(location).font(.system(size: 13)).foregroundStyle(Theme.muted).lineLimit(1)
+    private var hero: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Image("Mark").resizable().scaledToFit().frame(width: 29, height: 28)
+                Text("Selrano").font(Theme.display(24))
+                Spacer()
+                Button { briefing = true } label: {
+                    Image(systemName: reminder ? "bell.fill" : "bell").frame(width: 44, height: 44)
+                }.accessibilityLabel("Briefing and reminders")
+            }
+            Text(now, format: .dateTime.weekday(.wide).month(.wide).day())
+                .font(.subheadline)
+            Text(Format.greeting(name: session.firstName, now: now))
+                .font(Theme.display(33)).minimumScaleFactor(0.85)
+            Group {
+                if let first = blocks.first(where: { $0.task == nil }) {
+                    Text("On your calendar: \(first.title)").lineLimit(2)
+                } else if choices.light {
+                    Text("Flexible activities are paused for today.")
+                } else if today?.calendar.status == "ready" {
+                    Text("No more calendar events today.")
+                }
+            }
+            // Wrap before the sun or moon at the right edge of the sky.
+            .padding(.trailing, 76)
+        }
+        .environment(\.timeZone, Format.easternTime)
+        .foregroundStyle(Theme.accent)
+        .padding(.horizontal, 22).padding(.bottom, 94)
+        .background(DayLandscape(hour: DailyAgenda.clock.component(.hour, from: now)).ignoresSafeArea(edges: .top))
+        .padding(.bottom, -55)
+    }
+
+    private var mailSummary: String {
+        guard let inbox = today?.mail?.data else {
+            switch today?.mail?.status {
+            case "not_connected": return "Connect Google to include recent emails in your briefing."
+            case "error": return "Mail couldn’t refresh. Pull down to try again."
+            default: return "Email highlights are unavailable."
+            }
+        }
+        guard let first = inbox.messages.first else { return "No recent messages matched your inbox filters." }
+        return "From your inbox: " + first.subject
+    }
+
+    private var summary: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 12) {
+                CardHeader(title: DailyAgenda.clock.component(.hour, from: now) < 12 ? "Morning briefing" : "Daily briefing", systemImage: "sun.horizon")
+                if today != nil {
+                    Text(mailSummary).font(.subheadline).foregroundStyle(Theme.inkSoft).lineLimit(3)
+                    if let money = today?.money.data, money.hasTransactions {
+                        Text("\(Format.money(money.thisMonth)) spent this month.").font(.subheadline)
+                    }
+                    Button { briefing = true } label: {
+                        Label("Read briefing", systemImage: "arrow.right").font(.subheadline.weight(.semibold))
+                    }
+                } else if todayFailed { couldNotLoad } else { SkeletonLines(count: 2) }
+            }
+        }
+    }
+
+    private var briefingSheet: some View {
+        NavigationStack {
+            List {
+                if let inbox = today?.mail?.data {
+                    Section("Recent mail") {
+                        Text("Checked \(inbox.checked) \(inbox.partial ? "of the latest" : "matching") messages from the past 24 hours. Promotions and social mail excluded.").font(.footnote)
+                        ForEach(inbox.messages) { item in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(item.subject).font(.headline)
+                                Text(item.sender).foregroundStyle(Theme.muted).font(.subheadline)
+                                if let url = URL(string: "https://mail.google.com/mail/u/0/#all/" + item.id) {
+                                    Link("Open in Gmail", destination: url)
+                                }
+                            }
+                        }
+                    }
+                } else { Text(mailSummary) }
+                Section("Agenda") {
+                    if blocks.isEmpty {
+                        Text(today?.calendar.status == "ready" ? "Nothing else is planned for today." : "Your calendar is not available right now.")
+                            .foregroundStyle(Theme.muted)
+                    }
+                    ForEach(blocks) { block in blockRow(block) }
+                }
+                Section("Morning reminder") {
+                    Button(reminder ? "Turn off 6 AM reminder" : "Remind me at 6 AM") {
+                        Task { await changeReminder() }
+                    }
+                    Text("A private daily prompt at 6 AM Eastern. Open Today to refresh your briefing.").font(.footnote)
+                    if reminderIssue { Text("Allow notifications in iPhone Settings and try again.").foregroundStyle(Theme.critical) }
+                }
+            }
+            .navigationTitle("Your briefing")
+            .toolbar { Button("Done") { briefing = false } }
+        }
+    }
+
+    private func changeReminder() async {
+        let center = UNUserNotificationCenter.current()
+        let identifier = "selrano.morning"
+        reminderIssue = false
+        if reminder {
+            center.removePendingNotificationRequests(withIdentifiers: [identifier])
+            reminder = false
+            return
+        }
+        do {
+            guard try await center.requestAuthorization(options: [.alert, .sound]) else { reminderIssue = true; return }
+            let content = UNMutableNotificationContent()
+            content.title = "Good morning"
+            content.body = "Open Selrano to review your day."
+            content.sound = .default
+            let trigger = UNCalendarNotificationTrigger(dateMatching: DateComponents(timeZone: Format.easternTime, hour: 6, minute: 0), repeats: true)
+            try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
+            reminder = true
+        } catch { reminderIssue = true }
+    }
+
+    private var agenda: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack {
+                Text("Your day").font(Theme.display(27))
+                Spacer()
+                Button("Adjust plan") { editing = true }.font(.subheadline.weight(.medium))
+                    .disabled(today == nil || session.me == nil)
+            }
+            if let today {
+                if today.calendar.status != "ready" {
+                    Text("I need your calendar to suggest times.").font(.subheadline)
+                    if today.calendar.status == "not_connected" {
+                        Button("Connect Google on selrano.com") { openURL(AppConfig.baseURL.appending(path: "/settings")) }
+                    }
+                } else if blocks.isEmpty {
+                    Text("Add an activity and I’ll find time for it.").font(.subheadline).foregroundStyle(Theme.muted)
+                }
+                ForEach(blocks) { block in
+                    if let task = block.task {
+                        Menu {
+                            Button(choices.finished.contains(task.id) ? "Mark unfinished" : "Mark complete") {
+                                if !choices.finished.insert(task.id).inserted { choices.finished.remove(task.id) }
+                                save()
+                            }
+                            if let date = block.start {
+                                Button("Move at least 30 minutes later") {
+                                    choices.later[task.id] = date.addingTimeInterval(1800)
+                                    save()
+                                }
+                            }
+                            if choices.later[task.id] != nil {
+                                Button("Find earliest time") { choices.later[task.id] = nil; choices.scheduled[task.id] = nil; save() }
+                            }
+                            if task.id != "inbox" {
+                                Button("Remove from today", role: .destructive) {
+                                    choices.tasks.removeAll { $0.id == task.id }
+                                    save()
+                                }
+                            }
+                        } label: { blockRow(block) }
+                    } else { blockRow(block) }
                 }
             }
         }
-        .padding(.vertical, 2)
     }
 
-    private func dayLabel(_ event: CalendarEvent) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = Format.easternTime
-        let date: Date
-        if event.allDay {
-            var parsing = DateComponents()
-            let parts = event.start.prefix(10).split(separator: "-").compactMap { Int($0) }
-            guard parts.count == 3 else { return "" }
-            parsing.year = parts[0]; parsing.month = parts[1]; parsing.day = parts[2]; parsing.hour = 12
-            date = calendar.date(from: parsing) ?? .distantFuture
-        } else {
-            date = Format.date(event.start) ?? .distantFuture
+    private func blockRow(_ block: DailyAgenda.Block) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(block.detail == "All day" ? "All day" : block.start.map { Format.time($0.ISO8601Format()) } ?? "Later")
+                .font(.footnote.monospacedDigit()).frame(minWidth: 69, alignment: .leading)
+            Image(systemName: block.task == nil ? "circle.fill" : "circle").font(.caption2).foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(block.title).font(.body.weight(.medium))
+                Text(block.detail).font(.footnote).foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 0)
+            if block.task != nil { Image(systemName: "ellipsis").font(.footnote) }
+        }.foregroundStyle(Theme.ink).multilineTextAlignment(.leading).padding(.vertical, 4)
+    }
+
+    private var planSheet: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("Give me a lighter day", isOn: $choices.light)
+                        .onChange(of: choices.light) { _, _ in save() }
+                } footer: {
+                    Text("Pause suggested activities. Calendar events stay in place.")
+                }
+                Section("Find time today") {
+                    TextField("What would you like to do?", text: $activity, axis: .vertical)
+                    Picker("Duration", selection: $duration) {
+                        ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in Text("\(minutes) min").tag(minutes) }
+                    }
+                    Button("Add to today") {
+                        let title = Format.clean(activity.trimmingCharacters(in: .whitespacesAndNewlines))
+                        choices.tasks.append(DayTask(id: UUID().uuidString, title: title, minutes: duration))
+                        activity = ""
+                        save()
+                        editing = false
+                    }.disabled(activity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if let memories = today?.memories.data?.memories, !memories.isEmpty {
+                    Section("Start from a pinned memory") {
+                        ForEach(memories) { memory in
+                            Button(memory.content) { activity = memory.content }
+                        }
+                    }
+                }
+                Text("Suggestions use 8 AM to 9 PM Eastern and leave room around events. Today’s edits stay on this iPhone and never change Google Calendar.")
+                    .font(.footnote)
+            }
+            .navigationTitle("Adjust plan")
+            .toolbar { Button("Done") { editing = false } }
         }
-        if calendar.isDateInToday(date) || date < Date() { return "Today" }
-        if calendar.isDateInTomorrow(date) { return "Tomorrow" }
-        return ""
+    }
+
+    private var storeKey: String? { session.me.map { "today." + $0.id } }
+
+    private struct Saved: Codable {
+        let day: String
+        let choices: DayChoices
+    }
+
+    private func save() {
+        if DailyAgenda.stamp(now) == DailyAgenda.stamp(Date()) { now = Date() }
+        if today?.calendar.status == "ready" {
+            var scheduled: [String: Date] = [:]
+            for block in blocks {
+                if let task = block.task, let start = block.start { scheduled[task.id] = start }
+            }
+            choices.scheduled = scheduled
+        }
+        guard let storeKey, let data = try? JSONEncoder().encode(Saved(day: DailyAgenda.stamp(now), choices: choices)) else { return }
+        Keychain.save(data, account: storeKey)
+    }
+
+    private func load() async {
+        let id = UUID()
+        requestID = id
+        async let todayResult: TodayData? = try? session.api.get("/api/today?briefing=1")
+        async let threadResult: [ChatThread]? = try? session.api.rows("chat_threads", query: "select=*&temporary=eq.false&order=updated_at.desc&limit=4")
+        async let noteResult: [Note]? = try? session.api.rows("notes", query: "select=*&order=updated_at.desc&limit=3")
+        let (t, c, n) = await (todayResult, threadResult, noteResult)
+        guard id == requestID, !Task.isCancelled else { return }
+        now = Date()
+        if let storeKey, let bytes = Keychain.load(account: storeKey),
+           let saved = try? JSONDecoder().decode(Saved.self, from: bytes), saved.day == DailyAgenda.stamp(now) {
+            choices = saved.choices
+        } else { choices = DayChoices() }
+        today = t
+        todayFailed = t == nil
+        if t != nil { save() }
+        threads = c ?? threads ?? []
+        notes = n ?? notes ?? []
+        reminder = await UNUserNotificationCenter.current().pendingNotificationRequests().contains { $0.identifier == "selrano.morning" }
     }
 
     private var chatsCard: some View {
@@ -299,20 +447,6 @@ struct TodayView: View {
         Text("Could not load this right now. Pull down to try again.").font(.system(size: 14)).foregroundStyle(Theme.muted)
     }
 
-    // MARK: Loading
-
-    private func load() async {
-        async let todayResult: TodayData? = try? session.api.get("/api/today")
-        async let threadResult: [ChatThread]? = try? session.api.rows("chat_threads", query: "select=*&temporary=eq.false&order=updated_at.desc&limit=4")
-        async let noteResult: [Note]? = try? session.api.rows("notes", query: "select=*&order=updated_at.desc&limit=3")
-        let (t, c, n) = await (todayResult, threadResult, noteResult)
-        withAnimation {
-            today = t
-            todayFailed = t == nil
-            threads = c ?? threads ?? []
-            notes = n ?? notes ?? []
-        }
-    }
 }
 
 struct MoneySnapshot: View {
@@ -353,5 +487,58 @@ struct MoneySnapshot: View {
             }
         }
         .onAppear { grown = true }
+    }
+}
+
+private struct DayLandscape: View {
+    let hour: Int
+
+    private var colors: [Color] {
+        switch hour {
+        case 5..<10: return [0xCADDEA, 0xF8EEDD, 0xF4C797].map { Color(hex: $0) }
+        case 10..<17: return [0xBDDBF3, 0xE3EEF5, 0xF6F3EC].map { Color(hex: $0) }
+        case 17..<20: return [0xE2DCE2, 0xFFE1BE, 0xE69573].map { Color(hex: $0) }
+        default: return [0xDBE0EC, 0xC0CDE1, 0x344970].map { Color(hex: $0) }
+        }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let width = size.width
+            let height = size.height
+            let night = hour < 5 || hour >= 20
+            let radius = min(width * 0.07, 28)
+            let x = width * 0.84
+            let y = height - 101
+            let disk = CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius)
+            context.fill(Path(ellipseIn: disk), with: .color(night ? .white : Color(hex: 0xFFF8DD)))
+            if night {
+                // Stars stay in the open band right of the date and below the bell, so the
+                // greeting and summary lines are left clear. The canvas starts below the status bar.
+                let top = CGFloat(40), bottom = CGFloat(74)
+                for index in 0..<14 {
+                    let px = width * (0.48 + 0.48 * CGFloat(index * 71 % 101) / 101)
+                    let py = top + (bottom - top) * CGFloat(index * 37 % 53) / 53
+                    let size: CGFloat = index % 4 == 0 ? 2.4 : 1.6
+                    context.fill(Path(ellipseIn: CGRect(x: px, y: py, width: size, height: size)), with: .color(.white.opacity(0.85)))
+                }
+            }
+            for layer in 0..<5 {
+                var ridge = Path()
+                ridge.move(to: CGPoint(x: 0, y: height))
+                let d = CGFloat(layer)
+                for px in stride(from: CGFloat.zero, through: width + 2, by: 2) {
+                    let a = px / width * 390
+                    let wave = 10 * sin(a / 61 + d) + 5 * sin(a / 19 + d) + 1.6 * sin(a / 4 + d)
+                    let edge = height - 76 + d * 11 - max(0, a - 265) * 0.21
+                    ridge.addLine(to: CGPoint(x: px, y: edge + wave))
+                }
+                ridge.addLine(to: CGPoint(x: width, y: height))
+                ridge.closeSubpath()
+                context.fill(ridge, with: .color(Theme.accent.opacity(0.15 + Double(layer) * 0.11)))
+            }
+        }
+        .background(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
+        .accessibilityHidden(true)
     }
 }

@@ -40,6 +40,25 @@ test.describe("Google", () => {
     await signIn(context);
   });
 
+  test("Today only shortlists inbox metadata on an explicit briefing request", async ({ page }) => {
+    await connect(page);
+    const normal = await page.request.get("/api/today");
+    expect(await normal.json()).not.toHaveProperty("mail");
+    const response = await page.request.get("/api/today?briefing=1");
+    expect(response.headers()["cache-control"]).toContain("no-store");
+    const { mail, calendar } = await response.json();
+    expect(calendar.status).toBe("ready");
+    expect(mail.status).toBe("ready");
+    expect(mail.data.checked).toBeGreaterThan(0);
+    expect(Object.keys(mail.data.messages[0]).sort()).toEqual(["id", "score", "sender", "subject"]);
+    const state = await google();
+    const lists = state.requests.filter(r => r.path.endsWith("/messages"));
+    expect(lists).toHaveLength(1);
+    expect(lists[0].query.q).toContain("-category:promotions");
+    expect(state.drafts).toHaveLength(0);
+    expect(state.events).toHaveLength(0);
+  });
+
   test("connecting stores encrypted tokens, and disconnecting revokes them", async ({ page }) => {
     await page.goto("/settings");
     await expect(page.getByText("Not connected")).toBeVisible();

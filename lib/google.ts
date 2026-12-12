@@ -232,6 +232,37 @@ function clip(text: string, max: number) {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
+// Read-only shortlist. No email text is interpreted as a command or a commitment.
+export async function briefingMail(connection: GoogleConnection, now: Date) {
+  const token = await connection.accessToken();
+  const after = Math.floor(now.getTime() / 1000) - 86400;
+  const query = new URLSearchParams({
+    q: `in:inbox after:${after} -category:promotions -category:social -in:spam`,
+    maxResults: "10"
+  });
+  const list = await api<{ messages?: { id: string }[]; nextPageToken?: string }>(
+    token, `/gmail/v1/users/me/messages?${query}`
+  );
+  const results = await Promise.allSettled((list.messages ?? []).map(async ({ id }) => {
+    const message = await api<GmailMessage & { labelIds?: string[] }>(
+      token, `/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`
+    );
+    const clean = (value: string) => removeEmDashes(value).replace(/\s+/g, " ").trim().slice(0, 140);
+    const subject = clean(header(message, "Subject")) || "No subject";
+    const sender = clean(header(message, "From"));
+    const attention = /\b(action required|due|deadline|rescheduled|cancelled|canceled|shift|past due|payment failed|please confirm|appointment|urgent)\b/i.test(subject);
+    const score = (attention ? 4 : 0) + (message.labelIds?.includes("IMPORTANT") ? 2 : 0) + (message.labelIds?.includes("UNREAD") ? 1 : 0);
+    return { id, subject, sender, score };
+  }));
+  const rows = results.flatMap(r => r.status === "fulfilled" ? [r.value] : []);
+  if (results.length && !rows.length) throw new Error("Gmail metadata unavailable");
+  return {
+    checked: rows.length,
+    partial: Boolean(list.nextPageToken) || rows.length < results.length,
+    messages: rows.sort((a, b) => b.score - a.score).slice(0, 3)
+  };
+}
+
 export async function searchGmail(connection: GoogleConnection, query: string, max = 8) {
   const token = await connection.accessToken();
   const list = await api<{ messages?: Array<{ id: string }> }>(
@@ -328,7 +359,7 @@ function formatWhen(event: CalendarEvent, timeZone: string) {
 
 async function calendarItems(connection: GoogleConnection, timeMin: Date, timeMax: Date, max = 25) {
   const token = await connection.accessToken();
-  const result = await api<{ items?: CalendarEvent[] }>(
+  const result = await api<{ items?: CalendarEvent[]; nextPageToken?: string }>(
     token,
     `/calendar/v3/calendars/primary/events?${new URLSearchParams({
       timeMin: timeMin.toISOString(),
@@ -338,6 +369,7 @@ async function calendarItems(connection: GoogleConnection, timeMin: Date, timeMa
       maxResults: String(max)
     })}`
   );
+  if (max === 100 && result.nextPageToken) throw new Error("Incomplete planning calendar");
   return result.items || [];
 }
 

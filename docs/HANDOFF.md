@@ -1,6 +1,57 @@
 # Selrano production handoff
 
-Last updated: **December 5, 2026 (reliable web search)**
+Last updated December 11, 2026 (late evening) after Claude verified the Today work.
+
+**Start with [the December 11 experience brief](EXPERIENCE.md) and [interactive Today demo](experience/Today-demo.html).** The owner chose a proactive life manager. The timing, personality, visual references, shift-change walkthrough and gaps between the prototype and the build are recorded there. The verification notes below cover the engineering work.
+
+**Provenance (owner instruction, December 11):** the Today work, its tests, the rewrite of this file's December 11 sections and `EXPERIENCE.md` were produced by ChatGPT that day. The owner said not to trust any of it. The product vision in `EXPERIENCE.md` reflects what the owner wants; check every claim about the code against the code.
+
+## Verified by Claude, December 11 evening
+
+- **Website checks:** typecheck and lint pass. `npm run test:e2e` (full suite): 132 passed, 3 account-dependent skips, 1 failure that was a test-rig clock bug, not a product bug: the fake Plaid dated transactions by UTC while the app uses Eastern time, so after 7 PM Eastern "today's" purchase was in the future. Fixed in `e2e/support/mock-servers.mjs` (`plaidDay` uses Eastern dates); `e2e/money.spec.ts` then passed 7 of 7. The new briefing test in `e2e/google.spec.ts` passes.
+- **iPhone tests:** `xcodebuild test` on the iPhone 18 Pro simulator (iOS 27.0): 7 tests in 4 suites passed, including `DailyAgendaTests.buffersAndChanges` and `protectsUnknownAndAllDayTime`. The "0 tests" ChatGPT saw is XCTest's own counter: these tests use Swift Testing, so the XCTest line always prints "Executed 0 tests" while the Swift Testing line reports the real run. The earlier runs were also stopped before finishing.
+- **Signed in on the simulator against production** (the owner signed in themselves): Today loads with real money and pinned memories; night sky, greeting and agenda render. "Email highlights are unavailable" is expected until this server change is deployed: production's `/api/today` ignores `?briefing=1` and returns no `mail`.
+- **Fixed after review:** the app logo PNG had an opaque white square (visible on the sky and the sign-in screen); `Mark.imageset` now uses `public/logo.svg` as a vector. Night stars were drawn over the greeting and summary text; they now sit right of the date line, and the summary line wraps before the sun or moon. The briefing sheet's Agenda section showed a bare heading when empty; it now says nothing else is planned (or that the calendar is unavailable).
+- **Found in review, not changed (decide before or after release):** the briefing card's headline is the top inbox subject even when nothing scored as important; the "Review priority mail" activity is added whenever any message has Gmail's Important label, which is most days; the briefing and Adjust plan sheets use stock iOS list styling instead of the paper and serif design; more than 100 calendar events in 48 hours makes the calendar "error", shown as "I need your calendar to suggest times"; `calendarItems` treats `max === 100` as the planning request (fragile coupling). The app lock asks for the passcode on every fresh install.
+
+## Resume here | iPhone Today is local and unreleased
+
+**Use the existing working copy on the owner's Mac.** The changes are uncommitted on `main` at `cb1c176`. A fresh clone of that commit will miss the Today work. Start with `git status --short --branch` and `git diff`. Preserve the working tree, including the pre-existing edits in `.claude/launch.json` and `next-env.d.ts`. Keep those two files out of the Today release. Nothing has been pushed or deployed, and nothing was installed on a physical iPhone.
+
+The Xcode test report question is settled (see above). Remaining before release: the owner's go-ahead, the release checks in `AGENTS.md`, and then deploying the server before relying on the iPhone briefing.
+
+### What the owner chose
+
+- Today opens first on iPhone. Chats remains the web home with Today in the sidebar. The owner restored the native app on November 21. Older retirement and home-screen notes below are historical.
+- The iPhone page shows an Eastern time landscape, briefing and agenda. The owner can add activities, pick pinned memories, move tasks later, mark them complete or lighten the day. Adjustments stay in the device Keychain by account and Eastern date. There is no cross-day carryover. Refresh can move unfinished suggestions.
+- The optional 6 AM Eastern reminder is a generic local notification. Opening Today fetches the briefing. Sign-out removes the pending reminder. There is no overnight computation, remote push, weather integration or Calendar write from Today.
+
+### Where to look
+
+| Files | Current behavior |
+| --- | --- |
+| `ios/Selrano/App/RootView.swift`, `ios/Selrano/App/SelranoApp.swift` | Tab order and initial selection |
+| `ios/Selrano/Features/Today/TodayView.swift`, `ios/Selrano/Core/Session.swift` | Briefing, local choices, reminder and sign-out cleanup |
+| `ios/Selrano/Core/Models.swift`, `ios/SelranoTests/SelranoTests.swift` | DailyAgenda and tests for buffers, adjustments, unavailable time and Eastern midnight |
+| `app/api/today/route.ts`, `lib/google.ts`, `e2e/google.spec.ts` | Authenticated briefing request, Google reads and the browser regression test |
+
+The ordinary `GET /api/today` skips Gmail and asks for eight events. The local `GET /api/today?briefing=1` requests up to 100 primary calendar events over 48 hours. A further page prevents time suggestions. The planner uses 8 AM to 9 PM Eastern in 15-minute steps, reserving 15 minutes before and 30 after calendar events. All-day events block the day. Missing calendar availability leaves tasks unscheduled. Verify the server update before distributing the iPhone build because the old endpoint can return a truncated calendar.
+
+With Google connected, the briefing checks metadata for up to ten inbox messages in the past 24 hours, excluding spam, promotions and social mail. It returns up to three highlights ranked by subject terms and important/unread labels. Partial results are marked. Email text never creates commitments. Keep message content, credentials, account identifiers and session data out of logs and handoffs.
+
+### Evidence from December 11
+
+- Earlier local checks passed for TypeScript, lint with a configuration warning, a web build with cached fonts, Swift 6 parsing, isolated view type checking with stand-ins, standalone planner checks and mocked mail ranking and partial failure. These checks do not cover the full app.
+- Xcode's Reports navigator showed the Selrano scheme on an iPhone 18 Pro simulator with iOS 27.0. The 9:22 and 9:27 PM runs reached installation and waited at launch. Both were stopped. The 9:27 log ended at 9:29 PM after 164.5 seconds with **0 tests total, 0 passed**. A successful launch entry alone does not verify the tests or the signed-in UI.
+- Separate command-line checks could not connect to CoreSimulator or load Swift Observation macros in this environment. Xcode itself got further. Do not rewrite the app's observation code on that evidence.
+- The Playwright retry for `e2e/google.spec.ts` stopped before tests because the mock server received `listen EPERM` on port 54321. DNS failed for GitHub, npm audit and normal font downloads. Remote branch state and dependency audit results remain unknown.
+
+### Continue in this order
+
+1. Done December 11 by Claude: the Xcode tests ran (7 passed) and `e2e/google.spec.ts` passed (see "Verified by Claude").
+2. Run every release check in `AGENTS.md` before pushing.
+3. Verify the signed-in screen with test data. Check a 7 AM to 3 PM shift leaves the first task at 3:30 PM, missing or all-day calendar data blocks suggestions, changes survive a same-day reload, and the plan resets at Eastern midnight. Check reminder permission denial, opt-in, cancellation and sign-out. Confirm Chats still opens first on web.
+4. Review only the intended diff and follow the main-only release procedure in `docs/CLOUDFLARE.md`. Verify GitHub Actions and the matching Cloudflare build, then the authenticated Today endpoint before distributing the iPhone update. Record the commit and actual results here. No database migration is part of this work.
 
 ## Open problems and state (December 5)
 

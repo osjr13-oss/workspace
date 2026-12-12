@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UserNotifications
 
 nonisolated struct StoredSession: Codable {
     var accessToken: String
@@ -84,6 +85,7 @@ final class Session {
     }
 
     func signOutLocally() {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["selrano.morning"])
         Keychain.delete(account: Self.account)
         stored = nil
         me = nil

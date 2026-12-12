@@ -2,6 +2,8 @@
 
 Editorial calm: warm paper, ink, and a highlighter. Selrano should feel like a well-made notebook that happens to be very smart. Shipped November 4, 2026; updated November 21, 2026. Check changes with `design-qa.md`.
 
+For the December 11 iPhone Today direction, see the [experience brief and three reference screens](docs/EXPERIENCE.md#the-visual-direction). The prototype is a design reference. Check the engineering handoff for actual availability.
+
 ## Principles
 
 - **Paper, not glass.** Surfaces are solid warm paper with a hairline border and a soft drop. No backdrop blur on cards; blur is only for sticky headers and overlays.

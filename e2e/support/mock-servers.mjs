@@ -403,9 +403,11 @@ function groqReset() {
 
 const plaidState = { requests: [], removed: [], loginRequired: false };
 
+// Dates follow the owner's Eastern clock, like the app, so evening runs (already
+// tomorrow in UTC) do not put "today's" purchase in the future.
 function plaidDay(offset) {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), Math.max(1, now.getUTCDate() - offset))).toISOString().slice(0, 10);
+  const [year, month, day] = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date()).split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, Math.max(1, day - offset))).toISOString().slice(0, 10);
 }
 
 function plaidTransactions() {

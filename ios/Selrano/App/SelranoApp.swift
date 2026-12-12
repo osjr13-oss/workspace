@@ -22,7 +22,7 @@ struct SelranoApp: App {
 @Observable
 final class Router {
     enum Tab: Hashable { case chats, today, notes, money, more }
-    var tab: Tab = .chats
+    var tab: Tab = .today
     var chatPath: [ChatRoute] = [.new(firstMessage: nil)]
 
     func startChat(with message: String) {

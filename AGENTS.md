@@ -2,6 +2,8 @@
 
 Read `docs/HANDOFF.md` before changing the product. It is the current production handoff and records deployed behavior, infrastructure, validation, known risks, and next priorities.
 
+Read [the product vision and Today walkthrough](docs/EXPERIENCE.md) before changing product direction, iPhone UI, planning or notifications. The owner chose a proactive personal life manager. Preserve automatic time suggestions, selective outreach and owner control. Compare against the interactive concept and distinguish future ideas from shipped behavior.
+
 ## Working with the owner
 
 The owner is non-technical (stated 2026-11-05). Explain everything in plain language:
@@ -28,7 +30,7 @@ The owner is non-technical (stated 2026-11-05). Explain everything in plain lang
 - Never expose `ALLOWED_EMAILS`, `GOOGLE_CLIENT_SECRET`, Google tokens, `PLAID_SECRET`, Plaid access tokens, `SUPABASE_SERVICE_ROLE_KEY`, Gemini, OpenAI and Groq keys, Resend keys, customer content, or browser-session data.
 - Google Gemini is the primary chat model and Groq is the fallback (owner decision 2026-11-21, after the owner closed the OpenAI account; it replaced OpenAI GPT). The model is one Worker setting, `GEMINI_MODEL` (default `gemini-4-hydrogen`; the owner may compare `gemini-3.8-flash`). Memory embeddings also come from Gemini (`gemini-embedding-001`, 1536 dimensions). The OpenAI code stays and is used only if `GEMINI_API_KEY` is unset and `OPENAI_API_KEY` is set. Background work, transformations, and OCR remain on Groq. Do not add another provider without asking, and present provider choices neutrally with current prices and rankings.
 - Email: the only recurring email is the opt-in weekly summary (`lib/lifecycle-emails.ts`), sent to allowed accounts. No welcome, tip, or marketing email. Password resets come from Supabase Auth.
-- There is no native app (owner decision, 2026-10-14): the iPhone app was deleted. Do not start one without the owner asking. API routes accept only the website's cookie session.
+- The owner restored the native iPhone app on November 21. Work in the existing SwiftUI project under `ios/`. Web requests use session cookies. The native app uses a Supabase bearer token verified in `lib/supabase/server.ts`. Keep the same email allowlist on both paths. Never log either credential.
 - There is no support page, form, or inbox (removed 2026-10-08). Do not link to `/support` or print a support email address; the legal pages say a contact channel will be published.
 - Owner preference (2026-10-21): push completed changes without asking again. The owner handles post-push deployment verification unless requested.
 - Work on `main` only. There are no feature branches and no preview deployments (use the main-only release procedure in `docs/CLOUDFLARE.md`).
@@ -54,7 +56,7 @@ After pushing `main`, confirm the matching Cloudflare release (Workers Builds de
 ## Important paths
 
 - `app/api/ai/chat/route.ts` — authentication, context retrieval, attachments, workspace tools, the JSON-lines reply stream (`lib/chat-stream.ts`), and message persistence. `app/api/ai/chat/stop/route.ts` saves a stopped reply.
-- `app/(app)/chats/page.tsx`, `components/chat-composer.tsx`, `components/chat-threads.tsx`, `components/app-shell.tsx` — the chat page, composer, shared conversation list, and the sidebar that shows it. Today (`/dashboard`) is the signed-in home.
+- `app/(app)/chats/page.tsx`, `components/chat-composer.tsx`, `components/chat-threads.tsx`, `components/app-shell.tsx` — the chat page, composer, shared conversation list, and the sidebar that shows it. Chats (`/chats`) is the signed-in web home. Today (`/dashboard`) remains in the sidebar.
 - `app/page.tsx` and `components/marketing/*` — the landing page, shared public header, hero demo, and illustrations. `DESIGN_SYSTEM.md` describes the tokens and primitives.
 - `lib/access.ts` and `middleware.ts` — the private allowlist and the list of open pages.
 - `app/(legal)` — the open legal pages (reading layout).
@@ -73,7 +75,8 @@ After pushing `main`, confirm the matching Cloudflare release (Workers Builds de
 - `lib/style-profile.ts` — learned writing preferences and adaptive response directives. `lib/response-styles.ts` — the response styles in Settings and the composer; custom and project instructions are loaded by `loadInstructions` in the chat route.
 - `lib/chat-tree.ts`, `lib/compaction.ts`, `lib/titles.ts`, `lib/suggestions.ts` — message versions, long-chat summaries, generated titles, follow-up questions. `components/activity-trail.tsx`, `components/sources-panel.tsx`, `components/search-dialog.tsx` (Cmd+K, `app/api/search/route.ts`) — what an answer did, what it used, and search.
 - `lib/content-memory.ts` — durable memory: recall by meaning (`match_memories`, embeddings from `lib/embeddings.ts` `embedForMemory`), pinned memories, `[M1]` memory citations, background learning and corrections, and backfill. `app/(app)/memory/page.tsx` and `app/api/memories/*` are the Memory page.
-- `app/(app)/dashboard/page.tsx` and `app/api/today/route.ts` — the Today page (the signed-in landing page) and its calendar, money and pinned-memory data. `lib/chat-handoff.ts` passes a message from Today to chat.
+- `app/(app)/dashboard/page.tsx` and `app/api/today/route.ts` — the web Today page and its calendar, money and pinned-memory data. The local iPhone update requests `/api/today?briefing=1` for read-only Gmail highlights and up to 100 calendar events over the same 48 hours. Plain `/api/today` must skip Gmail. `lib/chat-handoff.ts` passes a message from Today to chat.
+- `ios/Selrano.xcodeproj` contains the iPhone app. The December 11 working copy makes Today the first tab. Check release status at the top of `docs/HANDOFF.md`. See `ios/Selrano/App/` for routing, `ios/Selrano/Features/Today/TodayView.swift` for the briefing and reminder, `ios/Selrano/Core/Models.swift` for scheduling, and `ios/SelranoTests/SelranoTests.swift` for planner tests. Keep Today read-only with respect to Gmail and Calendar.
 - `components/toast.tsx` and `components/dialog.tsx` — notices after actions and confirmation windows, provided by `AppShell`.
 - `components/chat-message.tsx` and `components/thinking-trace.tsx` — premium chat presentation, response actions, and waiting state.
 - `lib/lifecycle-emails.ts` and `lib/email/lifecycle-templates.ts` — the opt-in weekly summary, deduplicated per week, with failure recovery.

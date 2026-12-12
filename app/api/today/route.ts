@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { summarize, type TransactionRow } from "@/lib/finance";
-import { getGoogleConnection, isGoogleConfigured, upcomingCalendarEvents, type UpcomingEvent } from "@/lib/google";
+import { briefingMail, getGoogleConnection, isGoogleConfigured, upcomingCalendarEvents, type UpcomingEvent } from "@/lib/google";
 import { isPlaidConfigured, plaidEnvironment } from "@/lib/plaid";
 import { serializeError } from "@/lib/serialize-error";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -26,17 +26,26 @@ type MemoryData = { memories: { id: string; content: string }[] };
  * of calendar, this month's spending (from already-synced transactions, so no
  * bank call on page load), and pinned memories. Each part fails on its own.
  */
-export async function GET() {
+export async function GET(request: Request) {
   const { supabase, user } = await getAuthenticatedUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  const planning = new URL(request.url).searchParams.get("briefing") === "1";
+  const now = new Date();
+  const google = isGoogleConfigured() ? getGoogleConnection(user.id) : null;
   const calendar = async (): Promise<Section<CalendarData>> => {
-    if (!isGoogleConfigured()) return { status: "unavailable" };
-    const connection = await getGoogleConnection(user.id);
+    if (!google) return { status: "unavailable" };
+    const connection = await google;
     if (!connection) return { status: "not_connected" };
-    const now = new Date();
-    const events = await upcomingCalendarEvents(connection, now, new Date(now.getTime() + 48 * 3_600_000));
+    const events = await upcomingCalendarEvents(connection, now, new Date(now.getTime() + 48 * 3_600_000), planning ? 100 : 8);
     return { status: "ready", data: { events } };
+  };
+
+  const inbox = async (): Promise<Section<Awaited<ReturnType<typeof briefingMail>>>> => {
+    if (!google) return { status: "unavailable" };
+    const connection = await google;
+    if (!connection) return { status: "not_connected" };
+    return { status: "ready", data: await briefingMail(connection, now) };
   };
 
   const money = async (): Promise<Section<MoneyData>> => {
@@ -102,10 +111,12 @@ export async function GET() {
     }
   };
 
-  const [calendarSection, moneySection, memorySection] = await Promise.all([
+  const [calendarSection, moneySection, memorySection, mail] = await Promise.all([
     settle("calendar", calendar),
     settle("money", money),
-    settle("memories", memories)
+    settle("memories", memories),
+    planning ? settle("inbox", inbox) : undefined
   ]);
-  return NextResponse.json({ calendar: calendarSection, money: moneySection, memories: memorySection });
+  return NextResponse.json({ calendar: calendarSection, money: moneySection, memories: memorySection, mail },
+    { headers: { "Cache-Control": "private, no-store" } });
 }

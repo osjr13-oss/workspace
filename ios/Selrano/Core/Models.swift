@@ -175,6 +175,7 @@ nonisolated struct PinnedMemory: Codable, Identifiable, Hashable { let id: Strin
 nonisolated struct TodayMemories: Codable { let memories: [PinnedMemory] }
 
 nonisolated struct TodayData: Codable {
+    let mail: TodaySection<BriefingInbox>?
     let calendar: TodaySection<TodayCalendar>
     let money: TodaySection<TodayMoney>
     let memories: TodaySection<TodayMemories>
@@ -230,4 +231,119 @@ nonisolated struct MoneyOverview: Codable {
     let thisMonth: MoneySummary?
     let lastMonth: MoneySummary?
     let recent: [MoneyTransaction]?
+}
+
+// MARK: Daily planning
+
+nonisolated struct BriefingInbox: Codable {
+    struct Message: Codable, Identifiable {
+        let id, subject, sender: String
+        let score: Int
+    }
+    let checked: Int
+    let partial: Bool
+    let messages: [Message]
+}
+
+nonisolated struct DayTask: Codable, Identifiable, Hashable {
+    let id: String
+    let title: String
+    let minutes: Int
+}
+
+nonisolated struct DayChoices: Codable {
+    var tasks: [DayTask] = []
+    var finished: Set<String> = []
+    var later: [String: Date] = [:]
+    var light = false
+    var scheduled: [String: Date] = [:]
+}
+
+struct DailyAgenda {
+    struct Block: Identifiable {
+        let id, title: String
+        let start: Date?
+        let detail: String
+        let task: DayTask?
+    }
+    static var clock: Calendar {
+        var clock = Calendar(identifier: .gregorian)
+        clock.timeZone = Format.easternTime
+        return clock
+    }
+    static func stamp(_ date: Date) -> String {
+        let parts = clock.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
+    }
+
+    // Recompute only on refresh or edits. Unknown availability never becomes free time.
+    static func plan(_ data: TodayData, choices: DayChoices, now: Date) -> [Block] {
+        let day = stamp(now)
+        let calendar = clock
+        let start = calendar.startOfDay(for: now)
+        let end = calendar.date(byAdding: .day, value: 1, to: start)!
+        let stop = calendar.date(bySettingHour: 21, minute: 0, second: 0, of: start)!
+        let morning = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: start)!
+        var known = data.calendar.status == "ready" && data.calendar.data != nil
+        var busy: [DateInterval] = []
+        var rows: [Block] = []
+        for event in data.calendar.data?.events ?? [] {
+            if event.allDay {
+                guard event.start <= day, event.end.map({ $0 > day }) ?? true else { continue }
+                rows.append(Block(id: event.id, title: event.title, start: start, detail: "All day", task: nil))
+                busy.append(DateInterval(start: start, end: end))
+                continue
+            }
+            guard let begins = Format.date(event.start) else { known = false; continue }
+            guard begins < end else { continue }
+            guard let ends = Format.date(event.end), ends > begins else {
+                known = false
+                rows.append(Block(id: event.id, title: event.title, start: begins, detail: "End time unknown", task: nil))
+                continue
+            }
+            guard ends > now else { continue }
+            let detail = ["Until " + Format.time(event.end ?? ""), event.location].compactMap { $0 }.joined(separator: " · ")
+            rows.append(Block(id: event.id, title: event.title, start: begins, detail: detail, task: nil))
+            busy.append(DateInterval(start: begins.addingTimeInterval(-900), end: ends.addingTimeInterval(1800)))
+        }
+        var tasks = choices.tasks
+        if let mail = data.mail?.data, mail.messages.contains(where: { $0.score >= 2 }) {
+            tasks.append(DayTask(id: "inbox", title: "Review priority mail", minutes: 15))
+        }
+        // Preserve a time already shown, including a block in progress. A new
+        // calendar conflict or an explicit delay always wins over the prior slot.
+        var held: [String: Date] = [:]
+        if known && !choices.light {
+            for task in tasks where !choices.finished.contains(task.id) {
+                guard let date = choices.scheduled[task.id], date >= morning,
+                      date >= (choices.later[task.id] ?? start) else { continue }
+                let finish = date.addingTimeInterval(Double(task.minutes * 60))
+                guard finish <= stop, finish > now,
+                      !busy.contains(where: { date < $0.end && finish > $0.start }) else { continue }
+                held[task.id] = date
+                busy.append(DateInterval(start: date, end: finish.addingTimeInterval(900)))
+            }
+        }
+        for task in tasks {
+            let done = choices.finished.contains(task.id)
+            var slot = held[task.id]
+            if known && !choices.light && !done && slot == nil {
+                let earliest = max(morning, now.addingTimeInterval(300), choices.later[task.id] ?? start)
+                var candidate = Date(timeIntervalSince1970: ceil(earliest.timeIntervalSince1970 / 900) * 900)
+                let duration = Double(task.minutes * 60)
+                while candidate.addingTimeInterval(duration) <= stop {
+                    let finish = candidate.addingTimeInterval(duration)
+                    if !busy.contains(where: { candidate < $0.end && finish > $0.start }) {
+                        slot = candidate
+                        busy.append(DateInterval(start: candidate, end: finish.addingTimeInterval(900)))
+                        break
+                    }
+                    candidate.addTimeInterval(900)
+                }
+            }
+            let reason = done ? "Completed" : choices.light ? "Paused for today" : !known ? "Calendar unavailable" : slot == nil ? "No open slot" : "Suggested"
+            rows.append(Block(id: "task-" + task.id, title: task.title, start: slot, detail: "\(reason) · \(task.minutes) min", task: task))
+        }
+        return rows.sorted { ($0.start ?? .distantFuture) < ($1.start ?? .distantFuture) }
+    }
 }
